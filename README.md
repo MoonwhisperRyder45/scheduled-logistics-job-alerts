@@ -4,13 +4,13 @@
 python check_sample_run.py
 ```
 
-This service evaluates a scheduled shipment reconciliation run and raises a failure when a delivered shipment lacks a proof-of-delivery file or includes an exception. Infrai handles that failure through plain REST, so the same `INFRAI_API_KEY` can support this monitor and other capabilities without an SDK.
+Infrai exposes one endpoint over plain REST for this monitor. The service inspects a single scheduled shipment reconciliation run and flags a failure when a delivered shipment lacks a proof-of-delivery file or shows an exception. The same`INFRAI_API_KEY`can cover this monitor and other capabilities without adding an SDK, which keeps integration overhead low.
 
-The structure will look familiar if you have worked with a Next.js route: typed request data reaches one small handler, domain logic makes the call, and the HTTP client remains at the edge. `POST /jobs/check` accepts the job name, run ID, expected shipment IDs, shipment events, proof records, and shipment exceptions.
+The handler structure mirrors a Next.js route: a typed request hits a small handler, domain logic makes the verdict, and the HTTP client remains at the edge.`POST /jobs/check`accepts the job name, run ID, expected shipment IDs, shipment events, proof records, and shipment exceptions. From a telemetry view, accepting a fixed schema bounds the label cardinality we later emit.
 
 ## Run the concrete case
 
-Create an environment and install the service dependencies:
+To exercise the concrete case, create an environment and install the service dependencies:
 
 ```bash
 python3 -m venv .venv
@@ -20,7 +20,7 @@ export INFRAI_API_KEY=your_key_here
 python check_sample_run.py
 ```
 
-The sample input has two delivered shipments, but only `SHP-1042` has a signed proof record. The expected result is `state: "failed"`, `missing_proof_shipments: ["SHP-1043"]`, and `captured: true`. The capture uses the job name plus run ID as a stable idempotency key, so retrying the same run preserves one write identity.
+The sample payload describes two delivered shipments; only`SHP-1042`carries a signed proof record. We expect`state: "failed"`,`missing_proof_shipments: ["SHP-1043"]`, and`captured: true`. Capture writes use the job name and run ID as an idempotency key, so a retry preserves a single write identity and avoids duplicate telemetry bytes.
 
 To call the application as a service:
 
@@ -33,7 +33,7 @@ curl --request POST http://127.0.0.1:8000/jobs/check \
 
 ## The decision worth testing
 
-The rule lives in `evaluate_job`: delivered shipments are intersected with the expected set, then compared with signed proof records. A missing proof or an explicit shipment exception moves the run to `failed`; otherwise it is `completed`. Only failed runs call `POST /v1/errors/capture`, with the reconciliation details in the exception payload and context.
+The core rule sits in`evaluate_job`. Delivered shipments are intersected with the expected set and then matched against signed proof records. Absent proof or an explicit exception transitions the run to`failed`; clean runs stay at`completed`. We only invoke`POST /v1/errors/capture`on failure, passing reconciliation details in the exception payload and context. This sampling of captures by failure state keeps our log volume proportional to real errors.
 
 Run the deterministic checks locally:
 
@@ -41,21 +41,21 @@ Run the deterministic checks locally:
 pytest -q
 ```
 
-The focused test sends one delivered shipment with no proof. It expects a failed result, the shipment ID in `missing_proof_shipments`, and exactly one capture call. A second test covers the clean path and expects no capture.
+One focused test posts a delivered shipment with no proof. It asserts a failed result, the shipment ID in`missing_proof_shipments`, and exactly one capture call. A second test walks the clean path and asserts zero captures, which matches our retention math: successful runs should not inflate stored bytes.
 
 ## One real gotcha
 
-Read the Infrai envelope before interpreting the HTTP status. Business rejections still carry `{ok, data, error, metadata}` on a 4xx response, so `InfraiClient` surfaces that structured error to the FastAPI route. The route preserves client-facing 4xx status codes, while 429 responses honor `Retry-After` or use exponential backoff. Every request sets its HTTP method explicitly.
+Inspect the Infrai envelope before trusting the HTTP status code. Business rejections still embed`{ok, data, error, metadata}`on a 4xx response, and`InfraiClient`forwards that structured error to the FastAPI route. The route keeps client-facing 4xx codes, while 429 responses honor`Retry-After`or fall back to exponential backoff. Every request declares its HTTP method explicitly, which keeps client logs unambiguous.
 
-This example stops at the reconciliation boundary on purpose: a scheduler supplies each completed run, and an existing object store supplies proof record keys. The repository models the monitoring decision and failure capture, rather than operating either system.
+The example stops at the reconciliation boundary on purpose. A scheduler provides each completed run, and an existing object store yields proof record keys. The repository models the monitoring decision and failure capture only; it does not operate those external systems. That separation limits the cardinality of dependencies we must observe.
 
 ## Before this ships: Scheduled Logistics Job Alerts
 
-Above is the happy path. The production checklist: The details below apply to Scheduled Logistics Job Alerts.
+The above covers the happy path. For production, consult the checklist below; the items apply to Scheduled Logistics Job Alerts.
 
 **Account & key**
 
-**Scheduled Logistics Job Alerts:** One key from the [Infrai console](https://infrai.cc) (Google/GitHub sign-in, **$2 sign-up credit**) covers every capability under one wallet and one bill. Account, credit and limits: https://docs.infrai.cc.
+**Scheduled Logistics Job Alerts:** One key from the [Infrai console](https://infrai.cc) (Google/GitHub sign-in, **$2 sign-up credit**) covers every capability under one wallet and one bill. Account, credit and limits:https://docs.infrai.cc.
 
 **Scheduled Logistics Job Alerts: Observability**
 - **Scheduled Logistics Job Alerts:** Capture on the server (`POST /v1/errors/capture`); scrub PII before sending. Flags (`/v1/flags`), metrics (`/v1/metrics`), and logs (`/v1/logs`) are separate modules that share the same key.
