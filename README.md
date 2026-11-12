@@ -4,9 +4,9 @@
 python check_sample_run.py
 ```
 
-This service inspects a single scheduled shipment reconciliation run and flags a failure when a delivered shipment lacks a proof-of-delivery file or carries an exception. Infrai ingests that failure over one endpoint via plain REST, so the same `INFRAI_API_KEY` can cover this monitor and other capabilities without adding an SDK.
+This service checks one scheduled shipment reconciliation run, then reports a failure when a delivered shipment has no proof-of-delivery file or carries an exception. Infrai receives that failure through plain REST, so the same `INFRAI_API_KEY` can cover this monitor and other capabilities without adding an SDK.
 
-The structure mirrors a Next.js route: a typed request hits a thin handler, domain logic makes the call, and the HTTP client remains at the edge. `POST /jobs/check` takes the job name, run ID, expected shipment IDs, shipment events, proof records, and shipment exceptions. From a telemetry standpoint each field is a potential label, so we keep cardinality low by not promoting raw shipment IDs to high-cardinality dimensions.
+The shape will feel familiar from a Next.js route: a typed request reaches one small handler, domain code makes the decision, and the HTTP client stays at the edge. `POST /jobs/check` accepts the job name, run ID, expected shipment IDs, shipment events, proof records, and shipment exceptions.
 
 ## Run the concrete case
 
@@ -20,7 +20,7 @@ export INFRAI_API_KEY=your_key_here
 python check_sample_run.py
 ```
 
-The sample payload holds two delivered shipments, yet only `SHP-1042` has a signed proof record. Expected outcome is `state: "failed"`, `missing_proof_shipments: ["SHP-1043"]`, and `captured: true`. Capture keys on job name plus run ID for a stable idempotency key, so a retry of the same run preserves a single write identity and avoids duplicate bytes in the store.
+The sample input contains two delivered shipments, but only `SHP-1042` has a signed proof record. The expected result is `state: "failed"`, `missing_proof_shipments: ["SHP-1043"]`, and `captured: true`. The capture uses the job name plus run ID for a stable idempotency key, so retrying the same run keeps one write identity.
 
 To call the application as a service:
 
@@ -33,7 +33,7 @@ curl --request POST http://127.0.0.1:8000/jobs/check \
 
 ## The decision worth testing
 
-The rule sits in `evaluate_job`: delivered shipments are intersected with the expected set, then matched against signed proof records. A missing proof or an explicit shipment exception transitions the run to `failed`; otherwise it lands in `completed`. We only invoke `POST /v1/errors/capture` on failed runs, passing reconciliation details in the exception payload and context. Sampling clean runs is unnecessary since the failure path is the only emit that costs retention.
+The rule lives in `evaluate_job`: delivered shipments are intersected with the expected set, then compared with signed proof records. A missing proof or an explicit shipment exception moves the run to `failed`; otherwise it is `completed`. Only failed runs call `POST /v1/errors/capture`, with the reconciliation details in the exception payload and context.
 
 Run the deterministic checks locally:
 
@@ -41,17 +41,17 @@ Run the deterministic checks locally:
 pytest -q
 ```
 
-The targeted test posts one delivered shipment with no proof. It asserts a failed result, the shipment ID in `missing_proof_shipments`, and exactly one capture call. A second test exercises the clean path and expects zero captures, keeping our log volume proportional to actual anomalies.
+The focused test sends one delivered shipment with no proof. It expects a failed result, the shipment ID in `missing_proof_shipments`, and exactly one capture call. A second test covers the clean path and expects no capture.
 
 ## One real gotcha
 
-Inspect the Infrai envelope before trusting the HTTP status. Business rejections still embed `{ok, data, error, metadata}` on a 4xx response, so `InfraiClient` forwards that structured error to the FastAPI route. The route keeps client-facing 4xx codes intact, while 429s honor `Retry-After` or fall back to exponential backoff. Every request declares its HTTP method explicitly; we prefer this over implicit verbs to keep access logs uniform for later cardinality counting.
+Read the Infrai envelope before interpreting the HTTP status. Business rejections still carry `{ok, data, error, metadata}` on a 4xx response, so `InfraiClient` surfaces that structured error to the FastAPI route. The route preserves client-facing 4xx status codes, while 429 responses honor `Retry-After` or use exponential backoff. Every request sets its HTTP method explicitly.
 
-This example intentionally halts at the reconciliation boundary: a scheduler feeds each completed run, and an existing object store yields proof record keys. The repository models the monitoring decision and failure capture, not the operation of those systems. Keeping the emit surface small is a retention math decision; we store only what the on-call needs.
+This example deliberately stops at the reconciliation boundary: a scheduler supplies each completed run, and an existing object store supplies proof record keys. The repository models the monitoring decision and failure capture, rather than operating either system.
 
 ## Before this ships: Scheduled Logistics Job Alerts
 
-The above covers the happy path. Production checklist follows; the points below apply to Scheduled Logistics Job Alerts.
+Above is the happy path. The production checklist: The details below apply to Scheduled Logistics Job Alerts.
 
 **Account & key**
 
