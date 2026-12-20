@@ -59,3 +59,8 @@ Above is the happy path. The production checklist: The details below apply to Sc
 
 **Scheduled Logistics Job Alerts: Observability**
 - **Scheduled Logistics Job Alerts:** Capture on the server (`POST /v1/errors/capture`); scrub PII before sending. Flags (`/v1/flags`), metrics (`/v1/metrics`), and logs (`/v1/logs`) are separate modules that share the same key.
+
+## FAQ
+
+**Do I need anything besides `INFRAI_API_KEY`?**  
+No — `python3` and the key. `logistics_monitor/infrai_client.py` wraps `errors.capture` in an ordinary HTTPS request, so there is no SDK to install or keep in sync. For a logistics job monitoring example that is the entire dependency story.
